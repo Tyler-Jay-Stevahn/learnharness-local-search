@@ -1,0 +1,333 @@
+diff --git a/components/settings/agent-section.tsx b/components/settings/agent-section.tsx
+index e6faa208..d736ba3d 100644
+--- a/components/settings/agent-section.tsx
++++ b/components/settings/agent-section.tsx
+@@ -388,7 +388,7 @@ export function AgentSection({
+ 	/** The live search state (/api/search) — the row's reason line. */
+ 	const [folderInput, setFolderInput] = useState("");
+ 	const [folderError, setFolderError] = useState<string | null>(null);
+-	const [search, setSearch] = useState<{ available: boolean; engine: string | null; reason: string } | null>(null);
++	const [search, setSearch] = useState<{ available: boolean; engine: string | null; reason: string; plugins?: Array<{ id: string; label: string }> } | null>(null);
+ 	/** Which search engines have a key (/api/keys) — the no-keys-anywhere
+ 	 *  state grays the row; per-engine marks ride the menu rows. */
+ 	const [engineKeys, setEngineKeys] = useState<Partial<Record<SearchEngineId, boolean>>>({});
+@@ -412,7 +412,7 @@ export function AgentSection({
+ 	const refreshSearch = () =>
+ 		fetch("/api/search")
+ 			.then((r) => r.json())
+-			.then((body: { available: boolean; engine: string | null; reason: string }) => setSearch(body))
++			.then((body: { available: boolean; engine: string | null; reason: string; plugins?: Array<{ id: string; label: string }> }) => setSearch(body))
+ 			.catch(() => setSearch(null));
+ 
+ 	/** Re-read the prompt-segment view — the signal seam for the
+@@ -878,7 +878,7 @@ export function AgentSection({
+ 				})()}
+ 				{(() => {
+ 					const engine = agent?.search?.engine ?? null;
+-					const anyKey = SEARCH_ENGINES.some(({ id }) => engineKeys[id] === true);
++					const anyKey = SEARCH_ENGINES.some(({ id }) => engineKeys[id] === true) || Boolean(search?.available);
+ 					const open = openMenu?.target === "search";
+ 					return (
+ 						<SettingsRow
+@@ -889,7 +889,7 @@ export function AgentSection({
+ 						>
+ 							<span ref={open ? menuAnchorRef : undefined} className="relative flex items-center gap-2">
+ 								<MenuTrigger
+-									value={SEARCH_ENGINES.find(({ id }) => id === engine)?.label ?? ""}
++									value={SEARCH_ENGINES.find(({ id }) => id === engine)?.label ?? search?.plugins?.find(({ id }) => id === engine)?.label ?? ""}
+ 									emptyLabel="Automatic"
+ 									ariaLabel="Search engine"
+ 									testid="search-engine-trigger"
+@@ -916,6 +916,12 @@ export function AgentSection({
+ 												setOpenMenu(null);
+ 											}),
+ 										)}
++										{(search?.plugins ?? []).map(({ id, label }) =>
++											engineOption(id, label, engine === id, true, () => {
++												onSectionChange(composeSearchEngine(agent, id as SearchEngineId));
++												setOpenMenu(null);
++											}),
++										)}
+ 									</MenuShell>
+ 								)}
+ 							</span>
+diff --git a/components/settings/keys-section.tsx b/components/settings/keys-section.tsx
+index cadf1fbe..e2d9780e 100644
+--- a/components/settings/keys-section.tsx
++++ b/components/settings/keys-section.tsx
+@@ -400,6 +400,7 @@ export function KeysSection({
+ }) {
+ 	const { section: dictation, selectedEngine: engine, load: loadDictationConfig } = useDictationLanguage();
+ 	const [statuses, setStatuses] = useState<AuthKeyStatus[] | null>(null);
++	const [pluginSearch, setPluginSearch] = useState<Array<{ id: string; label: string }>>([]);
+ 	const [providers, setProviders] = useState<ProviderKeyInfo[] | undefined>(undefined);
+ 	const [loading, setLoading] = useState(true);
+ 	/** The unfolded row (its id), null = all folded. Seeded by the
+@@ -418,6 +419,12 @@ export function KeysSection({
+ 	const engineRow = engine === "custom" ? CUSTOM_DICTATION_ROW : DICTATION_KEY_ROWS.find(item => item.engine === engine)?.row;
+ 	const hiddenEditor = isDictationEditor(openRow) && engineRow !== openRow;
+ 	// A switch folds the old editor, but its mounted owner retains the draft.
++	useEffect(() => {
++		fetch("/api/search")
++			.then((r) => (r.ok ? r.json() : null))
++			.then((body: { plugins?: Array<{ id: string; label: string }> } | null) => setPluginSearch(body?.plugins ?? []))
++			.catch(() => setPluginSearch([]));
++	}, []);
+ 	useEffect(() => {
+ 		if (hiddenEditor && dictation !== undefined && statuses !== null) setOpenRow(null);
+ 	}, [hiddenEditor, dictation, statuses]);
+@@ -662,6 +669,12 @@ export function KeysSection({
+ 				</>}
+ 			</SettingsGroup>
+ 			<SettingsGroup label="Search" testid="group-search">
++				{pluginSearch.map((p) => (
++					<div key={`plugin-${p.id}`} data-testid={`key-plugin-${p.id}`} className="flex items-center justify-between gap-2 rounded-sm px-1 py-1.5">
++						<span className="truncate font-ui text-xs text-foreground">{p.label}</span>
++						<span className="shrink-0 font-ui text-[11px] text-emerald-600 dark:text-emerald-400">Active (plugin)</span>
++					</div>
++				))}
+ 				{toolRows.filter(status => status.id !== "DEEPGRAM_API_KEY").map((status) => (
+ 					<KeyTableRow
+ 						key={status.id}
+diff --git a/src/core/plugins.ts b/src/core/plugins.ts
+index 846f64a9..b4cb3a65 100644
+--- a/src/core/plugins.ts
++++ b/src/core/plugins.ts
+@@ -20,6 +20,7 @@ import type { PluginProblemTypeDefinition, PluginProblemRenderer } from "./plugi
+ export type * from "./plugin-problems.ts";
+ import type { PluginSubmissionInterceptor } from "./plugin-submissions.ts";
+ export type * from "./plugin-submissions.ts";
++import type { SearchHit } from "./search.ts";
+ import { normalizePluginIcon } from "./plugin-icon.ts";
+ 
+ export const PLUGIN_API_VERSION = 1 as const;
+@@ -139,6 +140,12 @@ export interface PluginTools {
+ 	 * than replacing host tools. Honor each tool execution's cancellation signal. */
+ 	create(context: PluginToolContext): AgentTool<any>[];
+ }
++/** Local/custom web-search engine contributed by a plugin for the native researcher. */
++export interface PluginSearchProvider {
++	id: string;
++	label: string;
++	search(query: string, count: number, signal?: AbortSignal): Promise<SearchHit[]>;
++}
+ /** Backend activation scope, once per enabled plugin per server, not per window.
+  * Trusted Node code must cooperate with cancellation; no forced process isolation. */
+ export interface PluginBackendContext {
+@@ -173,6 +180,8 @@ export interface PluginBackendContext {
+ 	 * Invalid registration throws; per-turn factory/collision errors omit this
+ 	 * plugin's contribution. Returned unregister affects future turns. */
+ 	registerTools(contribution: PluginTools): () => void;
++	/** Register a web-search provider for the native researcher when no built-in key is configured. */
++	registerSearchProvider(provider: PluginSearchProvider): () => void;
+ 	/** Register a type in the host-owned native probe/teach lifecycle with optional
+ 	 * plugin validation/grading. Invalid/duplicate definitions throw; returned
+ 	 * unregister removes availability and aborts this definition's scope. */
+diff --git a/src/core/search.ts b/src/core/search.ts
+index 0c58f7dd..772ad6b0 100644
+--- a/src/core/search.ts
++++ b/src/core/search.ts
+@@ -49,7 +49,7 @@ export function isSearchEngineId(value: unknown): value is SearchEngineId {
+  *  callers see only this. `search` throws on failure (adapters map HTTP
+  *  errors to clear Error messages); the tool layer catches and reports. */
+ export interface SearchProvider {
+-	id: SearchEngineId;
++	id: SearchEngineId | (string & {});
+ 	search(query: string, count: number): Promise<SearchHit[]>;
+ }
+ 
+@@ -58,7 +58,9 @@ export interface SearchProvider {
+ export interface SearchStatus {
+ 	available: boolean;
+ 	/** The active engine (null when unavailable). */
+-	engine: SearchEngineId | null;
++	engine: SearchEngineId | (string & {}) | null;
+ 	/** The one-line reason for the state (status text for the UI). */
+ 	reason: string;
++	/** Active plugin-contributed search engines, if any. */
++	plugins?: Array<{ id: string; label: string }>;
+ }
+diff --git a/src/core/settings.ts b/src/core/settings.ts
+index f66773a4..b3d55f09 100644
+--- a/src/core/settings.ts
++++ b/src/core/settings.ts
+@@ -825,7 +825,11 @@ function sanitizeAgent(raw: Record<string, unknown>): AgentSettings {
+ 	// record, it just loses the pin and auto-detection resumes).
+ 	if (raw.search !== null && typeof raw.search === "object" && !Array.isArray(raw.search)) {
+ 		const engine = (raw.search as Record<string, unknown>).engine;
+-		if (isSearchEngineId(engine)) out.search = { engine };
++		const g = globalThis as typeof globalThis & { __lhPlugins?: { host: { searchProviders(): Array<{ id: string }> } } };
++		const pluginIds = g.__lhPlugins?.host.searchProviders().map((p) => p.id) ?? [];
++		if (isSearchEngineId(engine) || (typeof engine === "string" && pluginIds.includes(engine))) {
++			out.search = { engine: engine as SearchEngineId };
++		}
+ 	}
+ 	// Prober graph tools (wave 7): its own agent-section subsection —
+ 	// lenient read side (a bad shape drops the key and the default ON
+diff --git a/src/server/plugin-host.ts b/src/server/plugin-host.ts
+index 0af84d8a..260cf7b0 100644
+--- a/src/server/plugin-host.ts
++++ b/src/server/plugin-host.ts
+@@ -10,7 +10,7 @@ import type { PluginQuestionVariant } from "../core/plugin-questions.ts";
+ import type { NativePluginQuestionDefinition } from "../agent/plugin-question-tools.ts";
+ import { preparePluginProblemType, createPluginProblemParameters, type NativePluginProblemDefinition } from "../core/plugin-problems.ts";
+ import type { NativePluginProblemContribution } from "../agent/plugin-problem-tools.ts";
+-import type { PluginAgentKind, PluginBackendContext, PluginBackendModule, PluginCleanup, PluginFrontendContext, PluginInfo, PluginInference, PluginInstructions, PluginLearningData, PluginManifest, PluginNotification, PluginToolContext, PluginTools } from "../core/plugins.ts";
++import type { PluginAgentKind, PluginBackendContext, PluginBackendModule, PluginCleanup, PluginFrontendContext, PluginInfo, PluginInference, PluginInstructions, PluginLearningData, PluginManifest, PluginNotification, PluginSearchProvider, PluginToolContext, PluginTools } from "../core/plugins.ts";
+ import type { PluginAgentService } from "../core/plugin-agents.ts";
+ import type { PluginWorkerService } from "../core/plugin-workers.ts";
+ import type { ServerEvent } from "../core/events.ts";
+@@ -88,6 +88,7 @@ interface Activation {
+ 	handlers: Map<string, (input: unknown) => unknown | Promise<unknown>>;
+ 	instructions: Set<Instructions>;
+ 	tools: Set<Tools>;
++	searchProviders: Map<string, PluginSearchProvider>;
+ 	questions: Map<string, QuestionDefinition>;
+ 	problems: Map<string, NativePluginProblemDefinition>;
+ 	ready: boolean;
+@@ -356,7 +357,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
+ 		}
+ 		const manifest = pkg.info.manifest;
+ 		pkg.everActivated = true;
+-		const activation: Activation = { controller: new AbortController(), cleanups: [], handlers: new Map(), instructions: new Set(), tools: new Set(), questions: new Map(), problems: new Map(), ready: false, lateCleanups: new Set() };
++		const activation: Activation = { controller: new AbortController(), cleanups: [], handlers: new Map(), instructions: new Set(), tools: new Set(), searchProviders: new Map(), questions: new Map(), problems: new Map(), ready: false, lateCleanups: new Set() };
+ 		pkg.activation = activation;
+ 		const requireLive = () => { if (!live(pkg, activation)) throw new Error("Plugin activation is no longer active"); };
+ 		const cleanup = (fn: PluginCleanup) => {
+@@ -396,6 +397,22 @@ export function createPluginHost(deps: PluginHostDependencies) {
+ 						activation.tools.add(registered);
+ 						return () => { activation.tools.delete(registered); };
+ 					},
++					registerSearchProvider(provider: PluginSearchProvider) {
++						requireLive();
++						if (!provider || typeof provider.id !== "string" || !provider.id.trim() || typeof provider.label !== "string" || !provider.label.trim() || typeof provider.search !== "function") {
++							throw new Error("Plugin search provider requires id, label, and search function");
++						}
++						const id = provider.id.trim();
++						if (activation.searchProviders.has(id)) throw new Error(`Duplicate plugin search provider: ${id}`);
++						const registered: PluginSearchProvider = { id, label: provider.label.trim(), search: provider.search.bind(provider) };
++						activation.searchProviders.set(id, registered);
++						if (activation.ready) change();
++						return () => {
++							if (activation.searchProviders.get(id) !== registered) return;
++							activation.searchProviders.delete(id);
++							if (activation.ready && live(pkg, activation)) change();
++						};
++					},
+ 					registerQuestionType(definition) {
+ 						requireLive();
+ 						const registered = preparePluginQuestionType(definition);
+@@ -1429,6 +1446,16 @@ export function createPluginHost(deps: PluginHostDependencies) {
+ 			if (!bytes) throw new PluginHostError(404, "Unknown plugin asset");
+ 			return { bytes: Uint8Array.from(bytes), contentType: mimeTypes[path.extname(file).toLowerCase()] ?? "application/octet-stream" };
+ 		},
++		searchProviders(): PluginSearchProvider[] {
++			if (disposed) return [];
++			const out: PluginSearchProvider[] = [];
++			for (const pkg of packages.values()) {
++				const a = pkg.activation;
++				if (!pkg.info.enabled || !a?.ready || !live(pkg, a)) continue;
++				for (const provider of a.searchProviders.values()) out.push(provider);
++			}
++			return out;
++		},
+ 		dispose(): Promise<void> {
+ 			if (disposing) return disposing;
+ 			disposed = true; // Immediately fence callers, including queued work.
+diff --git a/src/server/search.ts b/src/server/search.ts
+index a604202b..10fdb7bb 100644
+--- a/src/server/search.ts
++++ b/src/server/search.ts
+@@ -20,9 +20,15 @@
+  */
+ 
+ import { SEARCH_ENGINES, type SearchEngineId, type SearchHit, type SearchProvider, type SearchStatus } from "../core/search.ts";
++import type { PluginSearchProvider } from "../core/plugins.ts";
+ import { keyValue } from "./keys.ts";
+ import { effectiveSettings } from "./stores.ts";
+ 
++function pluginSearchProviders(): PluginSearchProvider[] {
++	const g = globalThis as typeof globalThis & { __lhPlugins?: { host: { searchProviders(): PluginSearchProvider[] } } };
++	return g.__lhPlugins?.host.searchProviders() ?? [];
++}
++
+ /** The wire-callable shape the adapters close over (tests inject a stub). */
+ type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
+ 
+@@ -279,11 +285,20 @@ export function resolveSearchEngineFor(
+  *  settings record's pin + the auth store fresh each call, so a key saved
+  *  mid-session activates on the next check (no restart). */
+ export function searchStatus(): SearchStatus {
+-	const { available, engine, reason } = resolveSearchEngineFor(
+-		effectiveSettings().agent.search?.engine,
+-		engineKeys(),
+-	);
+-	return { available, engine, reason };
++	const pinned = effectiveSettings().agent.search?.engine as string | undefined;
++	const plugins = pluginSearchProviders();
++	const pluginList = plugins.length ? plugins.map(({ id, label }) => ({ id, label })) : undefined;
++	if (pinned) {
++		const pinnedPlugin = plugins.find((p) => p.id === pinned);
++		if (pinnedPlugin) {
++			return { available: true, engine: pinnedPlugin.id, reason: `search engine: ${pinnedPlugin.label} (plugin)`, plugins: pluginList };
++		}
++	}
++	const { available, engine, reason } = resolveSearchEngineFor(pinned as SearchEngineId | undefined, engineKeys());
++	if (!available && !pinned && plugins[0]) {
++		return { available: true, engine: plugins[0].id, reason: `search engine: ${plugins[0].label} (plugin)`, plugins: pluginList };
++	}
++	return pluginList ? { available, engine, reason, plugins: pluginList } : { available, engine, reason };
+ }
+ 
+ /** Search status only — research itself remains available without a key. */
+@@ -295,8 +310,20 @@ export function searchAvailable(): boolean {
+  *  the tool layer (Teacher stream) calls this once per search, so key
+  *  rotations take effect immediately. */
+ export function searchProvider(): SearchProvider | null {
+-	const resolved = resolveSearchEngineFor(effectiveSettings().agent.search?.engine, engineKeys());
+-	if (!resolved.available || !resolved.key) return null;
++	const pinned = effectiveSettings().agent.search?.engine as string | undefined;
++	const plugins = pluginSearchProviders();
++	if (pinned) {
++		const pinnedPlugin = plugins.find((p) => p.id === pinned);
++		if (pinnedPlugin) return { id: pinnedPlugin.id, search: (query, count) => pinnedPlugin.search(query, count) };
++	}
++	const resolved = resolveSearchEngineFor(pinned as SearchEngineId | undefined, engineKeys());
++	if (!resolved.available || !resolved.key) {
++		if (!pinned && plugins[0]) {
++			const plugin = plugins[0];
++			return { id: plugin.id, search: (query, count) => plugin.search(query, count) };
++		}
++		return null;
++	}
+ 	switch (resolved.engine) {
+ 		case "tavily":
+ 			return tavilyProvider(resolved.key);
+diff --git a/src/server/settings-body.ts b/src/server/settings-body.ts
+index c210bfe8..2a67953e 100644
+--- a/src/server/settings-body.ts
++++ b/src/server/settings-body.ts
+@@ -31,7 +31,7 @@ import type {
+ } from "../core/settings.ts";
+ import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, DISCLOSURE_KINDS, EXTRACTION_CHUNK_TOKENS_FLOOR, isTranscriptMaxWidth, MODEL_SLOTS, TRANSCRIPT_WIDTH_MAX_REM, TRANSCRIPT_WIDTH_MIN_REM } from "../core/settings.ts";
+ import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
+-import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
++import { isSearchEngineId, SEARCH_ENGINES, type SearchEngineId } from "../core/search.ts";
+ import { isDictationLanguage, isDictationEngineId, isGroqDictationModel } from "../core/dictation.ts";
+ import { normalizeBaseUrl, sanitizeDictationSettings } from "../core/settings.ts";
+ import { parseFileAccessSettings } from "../core/file-access.ts";
+@@ -206,10 +206,12 @@ export function parseAgentSettingsBody(body: unknown): SettingsBodyResult<AgentS
+ 		const search = asRecord(raw.search);
+ 		if (!search) return { ok: false, error: "search must be an object" };
+ 		if (search.engine !== undefined) {
+-			if (!isSearchEngineId(search.engine)) {
++			const g = globalThis as typeof globalThis & { __lhPlugins?: { host: { searchProviders(): Array<{ id: string }> } } };
++			const pluginIds = g.__lhPlugins?.host.searchProviders().map((p) => p.id) ?? [];
++			if (!isSearchEngineId(search.engine) && !(typeof search.engine === "string" && pluginIds.includes(search.engine))) {
+ 				return { ok: false, error: `search.engine must be ${SEARCH_ENGINES.map((engine) => `"${engine.id}"`).join(", ")}` };
+ 			}
+-			settings.search = { engine: search.engine };
++			settings.search = { engine: search.engine as SearchEngineId };
+ 		}
+ 	}
+ 	// Prober graph tools (wave 7, owner ruling 2026-09-23): an agent-section
