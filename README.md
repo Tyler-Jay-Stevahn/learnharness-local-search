@@ -6,7 +6,7 @@
 
 ## Purpose
 
-LearnHarness already has a clean, pluggable `SearchProvider` port (`src/core/search.ts`) for the native `research` sub-agent, but today only the five hardcoded cloud API-key engines (`tavily`, `brave`, `exa`, `firecrawl`, `ollama`) can satisfy it. Plugins cannot register a local or custom search backend for `research` without either duplicating the entire researcher sub-agent or monkey-patching host internals.
+LearnHarness already has a clean, pluggable `SearchProvider` port (`src/core/search.ts`) for the native `research` sub-agent, but today only the six hardcoded cloud API-key engines (`tavily`, `brave`, `exa`, `firecrawl`, `ollama`, `deepseek-search`) can satisfy it. Plugins cannot register a local or custom search backend for `research` without either duplicating the entire researcher sub-agent or monkey-patching host internals.
 
 This repository demonstrates a working, zero-key, no-Docker local search plugin (`local-search`) backed by the smallest possible host patch (`+109 / -19` lines across 8 files) so LearnHarness's native `research` sub-agent and Settings UI can use plugin-contributed search engines cleanly.
 
@@ -20,7 +20,7 @@ This repository demonstrates a working, zero-key, no-Docker local search plugin 
 
 ## Line-by-Line Justification of the LearnHarness Host Patch
 
-Every line changed in [`patches/learnharness-search-provider-api.patch`](patches/learnharness-search-provider-api.patch) is justified below. The goal of this patch was **minimal invasive footprint** while preserving 100% of LearnHarness's existing search semantics (existing five-engine preference order, explicit pin precedence, honest unavailability when disabled, zero regressions across existing search, settings, and plugin-host test suites).
+Every line changed in [`patches/learnharness-search-provider-api.patch`](patches/learnharness-search-provider-api.patch) (verified cleanly against [`amosblomqvist/learnharness`](https://github.com/amosblomqvist/learnharness) **v0.9.3**, commit [`721c1c04`](https://github.com/amosblomqvist/learnharness/commit/721c1c04)) is justified below. The goal of this patch was **minimal invasive footprint** while preserving 100% of LearnHarness's existing search semantics (existing six-engine preference order, explicit pin precedence, honest unavailability when disabled, zero regressions across existing search, settings, and plugin-host test suites).
 
 ---
 
@@ -42,7 +42,7 @@ Every line changed in [`patches/learnharness-search-provider-api.patch`](patches
 * **Why:** Defines the minimal contract a plugin needs to satisfy the existing `SearchProvider` port:
   * `id`: stable identifier used for Settings pinning and deduplication within an activation.
   * `label`: human-readable name shown in **Settings → Providers → Search**, **Settings → Agent → Search engine**, and the `/api/search` reason line.
-  * `search(query, count, signal?)`: matches `SearchProvider.search` while adding an optional `AbortSignal` so future host wiring can cancel in-flight plugin searches when a research job aborts.
+  * `search(query, count, signal?)`: matches `SearchProvider.search` including its optional `AbortSignal` so in-flight plugin searches abort cleanly when a research job cancels.
 
 ```ts
 +	/** Register a web-search provider for the native researcher when no built-in key is configured. */
@@ -58,10 +58,10 @@ Every line changed in [`patches/learnharness-search-provider-api.patch`](patches
  export interface SearchProvider {
 -	id: SearchEngineId;
 +	id: SearchEngineId | (string & {});
- 	search(query: string, count: number): Promise<SearchHit[]>;
+ 	search(query: string, count: number, signal?: AbortSignal): Promise<SearchHit[]>;
  }
 ```
-* **Why:** `SearchEngineId` is derived from the static `SEARCH_ENGINES` tuple (`"tavily" | "brave" | "exa" | "firecrawl" | "ollama"`). Widening `id` to `SearchEngineId | (string & {})` preserves IDE autocomplete for built-in IDs while allowing runtime plugin provider IDs (like `"local-search"`) to satisfy `SearchProvider` cleanly.
+* **Why:** `SearchEngineId` is derived from the static `SEARCH_ENGINES` tuple (`"tavily" | "brave" | "exa" | "firecrawl" | "ollama" | "deepseek-search"`). Widening `id` to `SearchEngineId | (string & {})` preserves IDE autocomplete for built-in IDs while allowing runtime plugin provider IDs (like `"local-search"`) to satisfy `SearchProvider` cleanly.
 
 ```ts
  export interface SearchStatus {
@@ -143,7 +143,7 @@ Every line changed in [`patches/learnharness-search-provider-api.patch`](patches
 
 ---
 
-### 4. `src/server/search.ts` (+35 / -6 lines) — Live Resolution & Adapter Composition
+### 4. `src/server/search.ts` (+34 / -7 lines) — Live Resolution & Adapter Composition
 
 ```ts
 +import type { PluginSearchProvider } from "../core/plugins.ts";
@@ -182,7 +182,7 @@ Every line changed in [`patches/learnharness-search-provider-api.patch`](patches
 * **Why:** Preserves every existing owner decision in `resolveSearchEngineFor`:
   1. **Explicit pin to a plugin engine:** If the user pinned a plugin engine and it is currently live, report it as available with `(plugin)` in the reason line.
   2. **Explicit pin to a built-in engine (e.g., `"tavily"`):** Falls through to `resolveSearchEngineFor` — if its key is missing, it **still refuses to silently fall back** to a plugin engine, honoring LearnHarness's no-silent-fallback contract.
-  3. **Automatic (unpinned):** Built-in keyed engines retain their exact existing priority (`Tavily → Brave → Exa → Firecrawl → Ollama`). If no cloud key is configured and a plugin search provider is registered, the plugin activates automatically.
+  3. **Automatic (unpinned):** Built-in keyed engines retain their exact existing priority (`Tavily → Brave → Exa → Firecrawl → Ollama → DeepSeek Search`). If no cloud key is configured and a plugin search provider is registered, the plugin activates automatically.
   4. **Plugin metadata (`plugins`):** Attached whenever at least one plugin provider is active so Settings UI can list it even if a cloud key is also configured.
 
 ```ts
@@ -193,13 +193,13 @@ Every line changed in [`patches/learnharness-search-provider-api.patch`](patches
 +	const plugins = pluginSearchProviders();
 +	if (pinned) {
 +		const pinnedPlugin = plugins.find((p) => p.id === pinned);
-+		if (pinnedPlugin) return { id: pinnedPlugin.id, search: (query, count) => pinnedPlugin.search(query, count) };
++		if (pinnedPlugin) return { id: pinnedPlugin.id, search: (query, count, signal) => pinnedPlugin.search(query, count, signal) };
 +	}
 +	const resolved = resolveSearchEngineFor(pinned as SearchEngineId | undefined, engineKeys());
 +	if (!resolved.available || !resolved.key) {
 +		if (!pinned && plugins[0]) {
 +			const plugin = plugins[0];
-+			return { id: plugin.id, search: (query, count) => plugin.search(query, count) };
++			return { id: plugin.id, search: (query, count, signal) => plugin.search(query, count, signal) };
 +		}
 +		return null;
 +	}
@@ -263,7 +263,7 @@ Every line changed in [`patches/learnharness-search-provider-api.patch`](patches
 -					const anyKey = SEARCH_ENGINES.some(({ id }) => engineKeys[id] === true);
 +					const anyKey = SEARCH_ENGINES.some(({ id }) => engineKeys[id] === true) || Boolean(search?.available);
 ```
-* **Why:** Previously the **Search engine** row and trigger were dimmed/disabled whenever none of the five cloud API keys were set. Adding `|| Boolean(search?.available)` activates the row when a keyless plugin search provider is live (while keeping it dimmed when neither keys nor plugin providers exist, so `tests/research-settings.test.tsx` continues passing unchanged).
+* **Why:** Previously the **Search engine** row and trigger were dimmed/disabled whenever none of the six cloud API keys were set. Adding `|| Boolean(search?.available)` activates the row when a keyless plugin search provider is live (while keeping it dimmed when neither keys nor plugin providers exist, so `tests/research-settings.test.tsx` continues passing unchanged).
 
 ```tsx
 -									value={SEARCH_ENGINES.find(({ id }) => id === engine)?.label ?? ""}
@@ -273,7 +273,7 @@ Every line changed in [`patches/learnharness-search-provider-api.patch`](patches
 
 ```tsx
 +										{(search?.plugins ?? []).map(({ id, label }) =>
-+											engineOption(id, label, engine === id, true, () => {
++											engineOption(id as SearchEngineId, label, engine === id, true, () => {
 +												onSectionChange(composeSearchEngine(agent, id as SearchEngineId));
 +												setOpenMenu(null);
 +											}),
@@ -315,7 +315,7 @@ To keep this PoC diff tiny and easy to review, a few shortcuts were taken that a
 
 1. **Preserve `src/core/settings.ts` purity:** Instead of reading `globalThis.__lhPlugins` inside `src/core/settings.ts`, `sanitizeAgent` could accept a bounded plugin engine ID format (e.g., `plugin:<pluginId>:<providerId>`) or receive known plugin IDs via an optional parameter, keeping `src/core/` 100% free of server globals.
 2. **Namespace provider IDs by owning plugin:** Prefixing registered IDs with the plugin's manifest ID (e.g., `${manifest.id}:${provider.id}`) prevents two different community plugins from colliding on the same provider ID.
-3. **Host-side hit normalization & abort forwarding:** Wrapping `provider.search(query, count, signal)` in `src/server/search.ts` through the existing `searchHit()` helper guarantees every plugin respects LearnHarness's `http(s)`-only URL check and 500-char snippet cap, and forwarding the researcher job's `AbortSignal` lets plugins abort in-flight HTTP requests immediately on job cancellation.
+3. **Host-side hit normalization:** Wrapping `provider.search(query, count, signal)` results in `src/server/search.ts` through the existing `searchHit()` helper guarantees every plugin respects LearnHarness's `http(s)`-only URL check and 500-char snippet cap (cancellation via `signal` is already forwarded).
 4. **First-class `AgentSettings.search.engine` type:** Widen `AgentSettings["search"]["engine"]` to `SearchEngineId | (string & {})` instead of casting `as SearchEngineId`, and include active plugin IDs in `settings-body.ts`'s error message.
 5. **Live SSE refresh in Settings:** Re-fetching `/api/search` on `plugins-changed` events in `AgentSection` and `KeysSection` would reflect plugin enable/disable toggles live even while those Settings tabs stay open.
 

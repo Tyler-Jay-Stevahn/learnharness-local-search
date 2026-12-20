@@ -1,5 +1,5 @@
 diff --git a/components/settings/agent-section.tsx b/components/settings/agent-section.tsx
-index e6faa208..d736ba3d 100644
+index e6faa208..451fbf6a 100644
 --- a/components/settings/agent-section.tsx
 +++ b/components/settings/agent-section.tsx
 @@ -388,7 +388,7 @@ export function AgentSection({
@@ -43,7 +43,7 @@ index e6faa208..d736ba3d 100644
  											}),
  										)}
 +										{(search?.plugins ?? []).map(({ id, label }) =>
-+											engineOption(id, label, engine === id, true, () => {
++											engineOption(id as SearchEngineId, label, engine === id, true, () => {
 +												onSectionChange(composeSearchEngine(agent, id as SearchEngineId));
 +												setOpenMenu(null);
 +											}),
@@ -52,10 +52,10 @@ index e6faa208..d736ba3d 100644
  								)}
  							</span>
 diff --git a/components/settings/keys-section.tsx b/components/settings/keys-section.tsx
-index cadf1fbe..e2d9780e 100644
+index a0f05e69..cdc18fbe 100644
 --- a/components/settings/keys-section.tsx
 +++ b/components/settings/keys-section.tsx
-@@ -400,6 +400,7 @@ export function KeysSection({
+@@ -403,6 +403,7 @@ export function KeysSection({
  }) {
  	const { section: dictation, selectedEngine: engine, load: loadDictationConfig } = useDictationLanguage();
  	const [statuses, setStatuses] = useState<AuthKeyStatus[] | null>(null);
@@ -63,7 +63,7 @@ index cadf1fbe..e2d9780e 100644
  	const [providers, setProviders] = useState<ProviderKeyInfo[] | undefined>(undefined);
  	const [loading, setLoading] = useState(true);
  	/** The unfolded row (its id), null = all folded. Seeded by the
-@@ -418,6 +419,12 @@ export function KeysSection({
+@@ -421,6 +422,12 @@ export function KeysSection({
  	const engineRow = engine === "custom" ? CUSTOM_DICTATION_ROW : DICTATION_KEY_ROWS.find(item => item.engine === engine)?.row;
  	const hiddenEditor = isDictationEditor(openRow) && engineRow !== openRow;
  	// A switch folds the old editor, but its mounted owner retains the draft.
@@ -76,7 +76,7 @@ index cadf1fbe..e2d9780e 100644
  	useEffect(() => {
  		if (hiddenEditor && dictation !== undefined && statuses !== null) setOpenRow(null);
  	}, [hiddenEditor, dictation, statuses]);
-@@ -662,6 +669,12 @@ export function KeysSection({
+@@ -665,6 +672,12 @@ export function KeysSection({
  				</>}
  			</SettingsGroup>
  			<SettingsGroup label="Search" testid="group-search">
@@ -90,7 +90,7 @@ index cadf1fbe..e2d9780e 100644
  					<KeyTableRow
  						key={status.id}
 diff --git a/src/core/plugins.ts b/src/core/plugins.ts
-index 846f64a9..b4cb3a65 100644
+index 0664ccf0..e3feadb8 100644
 --- a/src/core/plugins.ts
 +++ b/src/core/plugins.ts
 @@ -20,6 +20,7 @@ import type { PluginProblemTypeDefinition, PluginProblemRenderer } from "./plugi
@@ -124,19 +124,19 @@ index 846f64a9..b4cb3a65 100644
  	 * plugin validation/grading. Invalid/duplicate definitions throw; returned
  	 * unregister removes availability and aborts this definition's scope. */
 diff --git a/src/core/search.ts b/src/core/search.ts
-index 0c58f7dd..772ad6b0 100644
+index 2ba539cb..86964fc4 100644
 --- a/src/core/search.ts
 +++ b/src/core/search.ts
-@@ -49,7 +49,7 @@ export function isSearchEngineId(value: unknown): value is SearchEngineId {
-  *  callers see only this. `search` throws on failure (adapters map HTTP
-  *  errors to clear Error messages); the tool layer catches and reports. */
+@@ -50,7 +50,7 @@ export function isSearchEngineId(value: unknown): value is SearchEngineId {
+  *  callers see only this. Adapters can use the tool's signal to cancel
+  *  transport work. `search` throws on failure; the tool catches and reports. */
  export interface SearchProvider {
 -	id: SearchEngineId;
 +	id: SearchEngineId | (string & {});
- 	search(query: string, count: number): Promise<SearchHit[]>;
+ 	search(query: string, count: number, signal?: AbortSignal): Promise<SearchHit[]>;
  }
  
-@@ -58,7 +58,9 @@ export interface SearchProvider {
+@@ -59,7 +59,9 @@ export interface SearchProvider {
  export interface SearchStatus {
  	available: boolean;
  	/** The active engine (null when unavailable). */
@@ -165,7 +165,7 @@ index f66773a4..b3d55f09 100644
  	// Prober graph tools (wave 7): its own agent-section subsection —
  	// lenient read side (a bad shape drops the key and the default ON
 diff --git a/src/server/plugin-host.ts b/src/server/plugin-host.ts
-index 0af84d8a..260cf7b0 100644
+index 2eab8061..b3cc0fb2 100644
 --- a/src/server/plugin-host.ts
 +++ b/src/server/plugin-host.ts
 @@ -10,7 +10,7 @@ import type { PluginQuestionVariant } from "../core/plugin-questions.ts";
@@ -185,7 +185,7 @@ index 0af84d8a..260cf7b0 100644
  	questions: Map<string, QuestionDefinition>;
  	problems: Map<string, NativePluginProblemDefinition>;
  	ready: boolean;
-@@ -356,7 +357,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
+@@ -358,7 +359,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
  		}
  		const manifest = pkg.info.manifest;
  		pkg.everActivated = true;
@@ -194,7 +194,7 @@ index 0af84d8a..260cf7b0 100644
  		pkg.activation = activation;
  		const requireLive = () => { if (!live(pkg, activation)) throw new Error("Plugin activation is no longer active"); };
  		const cleanup = (fn: PluginCleanup) => {
-@@ -396,6 +397,22 @@ export function createPluginHost(deps: PluginHostDependencies) {
+@@ -398,6 +399,22 @@ export function createPluginHost(deps: PluginHostDependencies) {
  						activation.tools.add(registered);
  						return () => { activation.tools.delete(registered); };
  					},
@@ -217,7 +217,7 @@ index 0af84d8a..260cf7b0 100644
  					registerQuestionType(definition) {
  						requireLive();
  						const registered = preparePluginQuestionType(definition);
-@@ -1429,6 +1446,16 @@ export function createPluginHost(deps: PluginHostDependencies) {
+@@ -1431,6 +1448,16 @@ export function createPluginHost(deps: PluginHostDependencies) {
  			if (!bytes) throw new PluginHostError(404, "Unknown plugin asset");
  			return { bytes: Uint8Array.from(bytes), contentType: mimeTypes[path.extname(file).toLowerCase()] ?? "application/octet-stream" };
  		},
@@ -235,7 +235,7 @@ index 0af84d8a..260cf7b0 100644
  			if (disposing) return disposing;
  			disposed = true; // Immediately fence callers, including queued work.
 diff --git a/src/server/search.ts b/src/server/search.ts
-index a604202b..10fdb7bb 100644
+index 11f76159..9e124bac 100644
 --- a/src/server/search.ts
 +++ b/src/server/search.ts
 @@ -20,9 +20,15 @@
@@ -254,7 +254,7 @@ index a604202b..10fdb7bb 100644
  /** The wire-callable shape the adapters close over (tests inject a stub). */
  type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
  
-@@ -279,11 +285,20 @@ export function resolveSearchEngineFor(
+@@ -395,11 +401,20 @@ export function resolveSearchEngineFor(
   *  settings record's pin + the auth store fresh each call, so a key saved
   *  mid-session activates on the next check (no restart). */
  export function searchStatus(): SearchStatus {
@@ -280,7 +280,7 @@ index a604202b..10fdb7bb 100644
  }
  
  /** Search status only — research itself remains available without a key. */
-@@ -295,8 +310,20 @@ export function searchAvailable(): boolean {
+@@ -411,8 +426,20 @@ export function searchAvailable(): boolean {
   *  the tool layer (Teacher stream) calls this once per search, so key
   *  rotations take effect immediately. */
  export function searchProvider(): SearchProvider | null {
@@ -290,13 +290,13 @@ index a604202b..10fdb7bb 100644
 +	const plugins = pluginSearchProviders();
 +	if (pinned) {
 +		const pinnedPlugin = plugins.find((p) => p.id === pinned);
-+		if (pinnedPlugin) return { id: pinnedPlugin.id, search: (query, count) => pinnedPlugin.search(query, count) };
++		if (pinnedPlugin) return { id: pinnedPlugin.id, search: (query, count, signal) => pinnedPlugin.search(query, count, signal) };
 +	}
 +	const resolved = resolveSearchEngineFor(pinned as SearchEngineId | undefined, engineKeys());
 +	if (!resolved.available || !resolved.key) {
 +		if (!pinned && plugins[0]) {
 +			const plugin = plugins[0];
-+			return { id: plugin.id, search: (query, count) => plugin.search(query, count) };
++			return { id: plugin.id, search: (query, count, signal) => plugin.search(query, count, signal) };
 +		}
 +		return null;
 +	}
